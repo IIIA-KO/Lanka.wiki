@@ -1,0 +1,12 @@
+Lanka’s architecture is a **modular monolith** structured around Domain-Driven Design principles. The system is divided into discrete **modules,** each encapsulating a specific set of business capabilities and domain logic. This modular approach keeps the codebase organized and allows each domain area to evolve independently, while still running as a single deployable application. 
+
+**Core Modules (Domains):**
+- **Users Module:** Manages user accounts, registration, and authentication. It integrates with Keycloak for secure identity management (delegating tasks like login and token issuance to Keycloak). User-related domain events such as UserCreated or InstagramLinked are produced here.
+
+- **Analytics Module:** Handles collecting and processing Instagram statistics and other analytical data. This module would interface with external APIs (e.g., Instagram’s API) to fetch insights. It triggers events like DataIngested after processing new data.
+
+- **Matching (Search) Module:** Implements smart matching algorithms to connect influencers (bloggers) with advertisers. Using data from Analytics and User profiles, it generates match events (e.g., MatchRequested, MatchFound) that indicate potential collaborations.
+
+- **Campaigns Module:** Manages advertising campaigns and their lifecycle. This includes creating campaign offers, establishing agreements (pacts) between advertisers and influencers, and tracking campaign status. Campaigns go through statuses such as Pending, Confirmed, Rejected, Done, Completed, etc., with corresponding domain events like CampaignCreated, CampaignUpdated, or CampaignCancelled. The Offers & Pacts sub-domain ensures that when a user registers, a “Blogger” profile is created and that offers from advertisers can be accepted or rejected by influencers, resulting in a pact (agreement).
+
+- **Communications Module:** Responsible for notifications and communication between users (for example, sending out notifications when an offer is made or a campaign status changes). This module heavily uses the Outbox pattern – domain events from other modules (like a campaign status change or new match found) are recorded and later dispatched as notifications or emails. It ensures that messages/notifications are sent reliably and only once.
