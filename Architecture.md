@@ -24,14 +24,35 @@ Lanka utilizes **MassTransit** (a .NET messaging library) with **RabbitMQ** as t
 To ensure this asynchronous communication is **reliable and idempotent,** Lanka implements the **Outbox** and **Inbox** patterns for messaging. 
 When a module wants to publish an integration event, it doesn’t send it to RabbitMQ immediately. Instead, it stores the event in an **Outbox table** as part of the same database transaction as the business operation. A background process (e.g., a **Quartz.NET** job) periodically reads the Outbox table and publishes those events to **RabbitMQ**, marking them as sent. This guarantees that if the business operation succeeds, the event will eventually be delivered (at-least-once delivery), and if the operation is rolled back, no event is sent. 
 Conversely, when consuming events, the consumer module first records each incoming message in an **Inbox table** before processing it. The event handler then checks the Inbox to ensure it hasn’t seen this message ID before (to avoid duplicates) and processes it, marking it as processed in the Inbox. This achieves _exactly-once processing of integration events across modules._ In summary, the Outbox/Inbox patterns together reinforce **at-least-once delivery and exactly-once processing** in the distributed messaging within the monolith, preventing lost messages and duplicate handling.
+![Asynchronous Messaging](https://github.com/IIIA-KO/Lanka/blob/main/docs/images/messaging.jpg)
 
 ### **Web API and Gateway:**
 The system exposes its functionality via a set of HTTP APIs. There are two main entry points:
 
-- **Lanka.API:** The primary web application (an ASP.NET Core API) that hosts all module endpoints. It contains the controllers and handlers for each module’s commands and queries. This API is secured (Keycloak is used to protect endpoints with OAuth2/OpenID Connect, so that only authenticated users can access certain routes).
+- **Lanka.API:** The primary web application (an ASP.NET Core API) that hosts endpoints middlewares. It contains the global exception handling and unites each module’s commands and queries. This API is secured (Keycloak is used to protect endpoints with OAuth2/OpenID Connect, so that only authenticated users can access certain routes).
 - **Lanka.Gateway:** A gateway service that sits in front of the API. Implemented using **YARP (Yet Another Reverse Proxy),** the gateway forwards external HTTP requests to the appropriate API endpoints. The gateway is also configured with Polly policies for resilience and Rate Limiting to protect the backend from overload. In practice, the Gateway handles concerns like:
     - Routing: Using YARP to map incoming paths (e.g., /api/users/*) to the Lanka.API.
     - Resilience: Using Polly to automatically retry transient failures, use circuit breakers, and enforce timeouts when calling the API.
     - Throttling: Applying rate-limiting rules (e.g., limiting requests per IP) to prevent abuse of the API.
 
 By having a gateway, the architecture can evolve towards microservices in the future (the gateway could route to different services per module), but currently it fronts a modular monolith. It also allows adding cross-cutting concerns (like logging, metrics, auth) in one place. For authentication, the gateway can validate JWT tokens issued by Keycloak before forwarding requests to the API, ensuring only authorized calls reach the core application.
+
+![Gateway and Resilience](https://github.com/IIIA-KO/Lanka/blob/main/docs/images/gateway.jpg)
+
+### **Data Persistence:** 
+All modules share a common PostgreSQL database (for now) with **schema separation by module** or simply distinct tables for each context. The project likely uses Entity Framework Core as the ORM (implied by the mention of an EF Core interceptor for capturing domain events in the Outbox).    
+The Unit of Work pattern is utilized via EF Core’s transaction management so that each business operation either fully succeeds or fails atomically.   
+Aggregates are the primary consistency boundary – e.g., a Campaign aggregate and its related Offers will be manipulated in a single transaction, then the Outbox event for CampaignCreated is saved.
+
+### **Telemetry and Observability:** 
+Observability is a first-class concern in Lanka. The project integrates OpenTelemetry for distributed tracing and metrics, Serilog for structured logging, and exports data to monitoring tools:
+- Traces and spans (for monitoring request flows and performance) are collected via OpenTelemetry and sent to Jaeger for visualization.
+- Structured logs (with contextual information like Trace IDs for correlation) are produced by Serilog and shipped to Seq, a centralized log server.
+- Application metrics (like request rates, error counts, etc.) can be gathered via OpenTelemetry exporters or additional libraries and viewed in dashboards (the stack could be extended to Prometheus/Grafana if needed).
+
+![Telemetry Pipeline](https://github.com/IIIA-KO/Lanka/blob/main/docs/images/telemetry.jpg)
+
+All services (API, Gateway, background jobs) are instrumented so that any request can be traced end-to-end. For example, a request coming through the Gateway into the API will carry a trace ID; any subsequent message publication to RabbitMQ will propagate that context so that when a consumer processes the event, the trace can continue.    
+This gives developers insight into the behavior and performance of the system in real time. It helps identify bottlenecks or failures (for instance, if a message failed to be processed and went to a dead-letter queue, there would be logs and traces for that).
+
+Overall, Lanka’s architecture emphasizes **clear domain boundaries, reliable asynchronous communication,** and **scalability.** While currently implemented as a single deployable (monolith), the practices in place (CQRS, event bus, gateway, etc.) lay a path toward a microservices or distributed system in the future if needed. The design decisions are recorded in the Architecture Decision Log within docs/architecture-decision-log, which explains the rationale behind choosing certain patterns (for instance, adopting Outbox/Inbox for reliability, or using a gateway) and the consequences of those decisions
